@@ -2,6 +2,10 @@ name: aqua-installer-cache
 description: Cache aqua install directory
 
 inputs:
+  aqua_version:
+    description: 'The aqua version to include in the cache key (e.g. v2.56.0)'
+    required: false
+    default: ''
   working-directory:
     description: 'The working directory'
     required: false
@@ -86,6 +90,14 @@ runs:
       id: cache
       with:
         path: ${{ steps.aqua-root-dir.outputs.path }}
-        key: aqua-installer-cache-${{ runner.os }}-${{ runner.arch }}-${{ steps.aqua-root-dir.outputs.aqua-root-path-hash }}-${{ steps.aqua-root-dir.outputs.aqua-yaml-hash }}
-        restore-keys: |
-          aqua-installer-cache-${{ runner.os }}-${{ runner.arch }}-
+        key: >-
+          ${{ inputs.aqua_version != ''
+          && format('aqua-installer-cache-versioned-{0}-{1}-{2}-{3}-{4}', runner.os, runner.arch, inputs.aqua_version,
+          steps.aqua-root-dir.outputs.aqua-root-path-hash, steps.aqua-root-dir.outputs.aqua-yaml-hash)
+          || format('aqua-installer-cache-{0}-{1}-{2}-{3}', runner.os, runner.arch,
+          steps.aqua-root-dir.outputs.aqua-root-path-hash, steps.aqua-root-dir.outputs.aqua-yaml-hash) }}
+        restore-keys: >-
+          ${{ inputs.aqua_version != ''
+          && format('aqua-installer-cache-versioned-{0}-{1}-{2}-{3}-', runner.os, runner.arch, inputs.aqua_version,
+          steps.aqua-root-dir.outputs.aqua-root-path-hash)
+          || format('aqua-installer-cache-{0}-{1}-', runner.os, runner.arch) }}

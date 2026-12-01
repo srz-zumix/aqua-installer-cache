@@ -6,8 +6,11 @@ on:
 permissions:
   contents: read
 
+env:
+  AQUA_VERSION: v2.56.0
+
 jobs:
-  test:
+  seed-cache:
     strategy:
       fail-fast: false
       matrix:
@@ -19,14 +22,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install aqua
-        uses: aquaproj/aqua-installer@611554c6f0137ba41c8dd15aca8bee82504ea461 # v4.1.1
-        with:
-          aqua_version: v2.56.0
+      - name: Use a unique cache key for this run
+        shell: bash
+        run: printf '\n# Cache test %s\n' "$GITHUB_RUN_ID" >> aqua.yaml
 
-      - name: Test aqua-installer-cache action (first run)
+      - name: Cache aqua
         id: cache-first
         uses: ./
+        with:
+          aqua_version: ${{ env.AQUA_VERSION }}
 
       - name: Verify aqua root dir output
         shell: bash
@@ -39,15 +43,10 @@ jobs:
             exit 1
           fi
 
-      - name: Verify cache-hit output (first run should be false)
-        shell: bash
-        env:
-          CACHE_HIT: ${{ steps.cache-first.outputs.cache-hit }}
-        run: |
-          echo "cache-hit: ${CACHE_HIT}"
-          if [ "${CACHE_HIT}" = "true" ]; then
-            echo "Warning: Expected cache-hit to be false on first run"
-          fi
+      - name: Install aqua
+        uses: aquaproj/aqua-installer@611554c6f0137ba41c8dd15aca8bee82504ea461 # v4.1.1
+        with:
+          aqua_version: ${{ env.AQUA_VERSION }}
 
       - name: Install tools with aqua
         shell: bash
@@ -60,19 +59,60 @@ jobs:
           which pinact
           pinact --version
 
-      - name: Test aqua-installer-cache action (second run)
-        id: cache-second
-        uses: ./
+  restore-cache:
+    needs: seed-cache
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      - name: Verify cache-hit output (second run should be true)
+      - name: Use the same cache key as the seed job
+        shell: bash
+        run: printf '\n# Cache test %s\n' "$GITHUB_RUN_ID" >> aqua.yaml
+
+      - name: Restore aqua
+        id: cache-restore
+        uses: ./
+        with:
+          aqua_version: ${{ env.AQUA_VERSION }}
+
+      - name: Verify the cached aqua binary before installation
         shell: bash
         env:
-          CACHE_HIT: ${{ steps.cache-second.outputs.cache-hit }}
+          CACHE_HIT: ${{ steps.cache-restore.outputs.cache-hit }}
+          AQUA_ROOT_DIR_OUTPUT: ${{ steps.cache-restore.outputs.aqua-root-dir }}
         run: |
-          echo "cache-hit: ${CACHE_HIT}"
           if [ "${CACHE_HIT}" != "true" ]; then
-            echo "Warning: Expected cache-hit to be true on second run"
+            echo "::error::Expected an exact cache hit, got '${CACHE_HIT}'"
+            exit 1
           fi
+          binary="${AQUA_ROOT_DIR_OUTPUT}/bin/aqua"
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            binary="${binary}.exe"
+          fi
+          version=$("$binary" --version)
+          version=${version#aqua version }
+          version=${version%%[[:space:]]*}
+          if [ "${version#v}" != "${AQUA_VERSION#v}" ]; then
+            echo "::error::Expected aqua ${AQUA_VERSION}, got '${version}'"
+            exit 1
+          fi
+
+      - name: Set up aqua without reinstalling the binary
+        uses: aquaproj/aqua-installer@611554c6f0137ba41c8dd15aca8bee82504ea461 # v4.1.1
+        with:
+          aqua_version: ${{ env.AQUA_VERSION }}
+          skip_install_aqua: ${{ steps.cache-restore.outputs.cache-hit == 'true' }}
+
+      - name: Verify tools are available
+        shell: bash
+        run: pinact --version
 
   test-custom-config:
     runs-on: ubuntu-latest
