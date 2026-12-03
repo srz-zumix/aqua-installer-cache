@@ -142,28 +142,21 @@ jobs:
         id: cache-custom
         uses: ./
         with:
-          working_directory: custom-dir
-          config_file: custom-dir/custom-aqua.yaml
-
-      - name: Test with custom config file
-        id: cache-default
-        uses: ./
-        with:
-          working_directory: custom-dir
-          config_file: custom-dir/custom-aqua.yaml
+          working-directory: custom-dir
+          config-file: custom-aqua.yaml
 
       - name: Verify outputs
         shell: bash
         env:
-          AQUA_ROOT_DIR_OUTPUT: ${{ steps.cache-default.outputs.aqua-root-dir }}
+          AQUA_ROOT_DIR_OUTPUT: ${{ steps.cache-custom.outputs.aqua-root-dir }}
           CUSTOM_HASH: ${{ steps.cache-custom.outputs.config-file-hash }}
-          DEFAULT_HASH: ${{ steps.cache-default.outputs.config-file-hash }}
         run: |
           if [ -z "${AQUA_ROOT_DIR_OUTPUT}" ]; then
-              echo "Error: aqua-root-dir output is empty"
-              exit 1
+            echo "::error::aqua-root-dir output is empty"
+            exit 1
           fi
-          if [ "${CUSTOM_HASH}" != "${DEFAULT_HASH}" ]; then
-              echo "Error: config-file-hash outputs do not match"
-              exit 1
+          expected_hash=$(sha256sum custom-dir/custom-aqua.yaml | cut -d ' ' -f 1)
+          if [ "${CUSTOM_HASH}" != "${expected_hash}" ]; then
+            echo "::error::Expected custom config hash ${expected_hash}, got '${CUSTOM_HASH}'"
+            exit 1
           fi
