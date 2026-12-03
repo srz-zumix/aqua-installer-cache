@@ -3,7 +3,7 @@ description: Cache aqua install directory
 
 inputs:
   aqua_version:
-    description: 'The aqua version to include in the cache key (e.g. v2.56.0)'
+    description: 'The version of the aqua executable to cache (e.g. v2.56.0)'
     required: false
     default: ''
   working-directory:
@@ -23,8 +23,11 @@ outputs:
     description: 'The hash of the aqua config file(s)'
     value: ${{ steps.aqua-root-dir.outputs.aqua-yaml-hash }}
   cache-hit:
-    description: 'Whether the cache was hit'
+    description: 'Whether the installed-tools cache was hit'
     value: ${{ steps.cache.outputs.cache-hit }}
+  aqua-cache-hit:
+    description: 'Whether the aqua executable cache was hit'
+    value: ${{ steps.cache-aqua.outputs.cache-hit }}
 
 
 runs:
@@ -38,12 +41,22 @@ runs:
         CONFIG_FILE: ${{ inputs.config-file }}
       run: |
         if [ -n "${AQUA_ROOT_DIR}" ]; then
-          echo "path=${AQUA_ROOT_DIR}" >> "${GITHUB_OUTPUT}"
-        elif [ "${{ runner.os }}" = "Windows" ]; then
-          echo "path=${HOME}/AppData/Local/aquaproj-aqua" >> "${GITHUB_OUTPUT}"
+          AQUA_ROOT_PATH="${AQUA_ROOT_DIR}"
+        elif [ "${RUNNER_OS}" = "Windows" ]; then
+          AQUA_ROOT_PATH="${HOME}/AppData/Local/aquaproj-aqua"
         else
-          echo "path=${XDG_DATA_HOME:-$HOME/.local/share}/aquaproj-aqua" >> "${GITHUB_OUTPUT}"
+          AQUA_ROOT_PATH="${XDG_DATA_HOME:-$HOME/.local/share}/aquaproj-aqua"
         fi
+        echo "path=${AQUA_ROOT_PATH}" >> "${GITHUB_OUTPUT}"
+
+        CACHE_ROOT_PATH="${AQUA_ROOT_PATH}"
+        AQUA_BINARY="aqua"
+        if [ "${RUNNER_OS}" = "Windows" ]; then
+          CACHE_ROOT_PATH=$(cygpath -am "${CACHE_ROOT_PATH}")
+          AQUA_BINARY="aqua.exe"
+        fi
+        echo "cache-path=${CACHE_ROOT_PATH}" >> "${GITHUB_OUTPUT}"
+        echo "binary-path=${CACHE_ROOT_PATH}/bin/${AQUA_BINARY}" >> "${GITHUB_OUTPUT}"
 
         # Find aqua config file
         if [ -n "${CONFIG_FILE}" ]; then
@@ -84,20 +97,24 @@ runs:
         fi
 
         # Hash the aqua root directory path
-        AQUA_ROOT_PATH=$(grep '^path=' "${GITHUB_OUTPUT}" | cut -d'=' -f2-)
-        echo "aqua-root-path-hash=$(echo -n "${AQUA_ROOT_PATH}" | sha256sum | cut -d ' ' -f 1)" >> "${GITHUB_OUTPUT}"
-    - uses: actions/cache@v6
+        echo "aqua-root-path-hash=$(printf '%s' "${CACHE_ROOT_PATH}" | sha256sum | cut -d ' ' -f 1)" >> "${GITHUB_OUTPUT}"
+    - name: Cache installed tools
+      uses: actions/cache@v6
       id: cache
       with:
-        path: ${{ steps.aqua-root-dir.outputs.path }}
-        key: >-
-          ${{ inputs.aqua_version != ''
-          && format('aqua-installer-cache-versioned-{0}-{1}-{2}-{3}-{4}', runner.os, runner.arch, inputs.aqua_version,
-          steps.aqua-root-dir.outputs.aqua-root-path-hash, steps.aqua-root-dir.outputs.aqua-yaml-hash)
-          || format('aqua-installer-cache-{0}-{1}-{2}-{3}', runner.os, runner.arch,
-          steps.aqua-root-dir.outputs.aqua-root-path-hash, steps.aqua-root-dir.outputs.aqua-yaml-hash) }}
-        restore-keys: >-
-          ${{ inputs.aqua_version != ''
-          && format('aqua-installer-cache-versioned-{0}-{1}-{2}-{3}-', runner.os, runner.arch, inputs.aqua_version,
-          steps.aqua-root-dir.outputs.aqua-root-path-hash)
-          || format('aqua-installer-cache-{0}-{1}-', runner.os, runner.arch) }}
+        # Cache entries are archived recursively. Match the contents of bin, not bin itself.
+        path: |
+          ${{ steps.aqua-root-dir.outputs.cache-path }}/*
+          !${{ steps.aqua-root-dir.outputs.cache-path }}/bin
+          ${{ steps.aqua-root-dir.outputs.cache-path }}/bin/*
+          !${{ steps.aqua-root-dir.outputs.binary-path }}
+        key: aqua-installer-cache-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.aqua-root-dir.outputs.aqua-root-path-hash }}-${{ steps.aqua-root-dir.outputs.aqua-yaml-hash }}
+        restore-keys: |
+          aqua-installer-cache-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.aqua-root-dir.outputs.aqua-root-path-hash }}-
+    - name: Cache the aqua executable
+      if: inputs.aqua_version != ''
+      uses: actions/cache@v6
+      id: cache-aqua
+      with:
+        path: ${{ steps.aqua-root-dir.outputs.binary-path }}
+        key: aqua-installer-cache-binary-${{ runner.os }}-${{ runner.arch }}-${{ steps.aqua-root-dir.outputs.aqua-root-path-hash }}-${{ inputs.aqua_version }}
