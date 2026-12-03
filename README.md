@@ -2,7 +2,7 @@
 
 Cache aqua install directory using [actions/cache](https://github.com/actions/cache).
 
-This GitHub Action caches the [aqua](https://aquaproj.github.io/) installation directory to avoid GitHub API rate limits and speed up your CI/CD workflows by preventing repeated downloads of tools.
+This GitHub Action caches the [aqua](https://aquaproj.github.io/) installation directory to avoid GitHub API rate limits and speed up CI/CD by reusing the aqua binary, packages, and registries.
 
 ## Features
 
@@ -11,7 +11,7 @@ This GitHub Action caches the [aqua](https://aquaproj.github.io/) installation d
 - 🔍 Auto-detects aqua configuration files
 - 🌐 Supports multiple aqua config files (including `AQUA_GLOBAL_CONFIG`)
 - 💻 Works on Linux, macOS, and Windows runners
-- 🎯 Creates optimized cache keys based on OS, architecture, and config file hash
+- 🎯 Supports version-specific caches for the aqua binary
 
 ## Usage
 
@@ -29,16 +29,22 @@ on: pull_request
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      AQUA_VERSION: v2.56.0
     steps:
       - uses: actions/checkout@v6
-      
+
       - uses: zumix/aqua-installer-cache@v0
-      
-      - name: Install aqua
-        uses: aquaproj/aqua-installer@11dd79b4e498d471a9385aa9fb7f62bb5f52a73c # v4.0.4
+        id: aqua-cache
         with:
-          aqua_version: v2.56.0
-      
+          aqua_version: ${{ env.AQUA_VERSION }}
+
+      - name: Install aqua
+        uses: aquaproj/aqua-installer@611554c6f0137ba41c8dd15aca8bee82504ea461 # v4.1.1
+        with:
+          aqua_version: ${{ env.AQUA_VERSION }}
+          skip_install_aqua: ${{ steps.aqua-cache.outputs.aqua-cache-hit == 'true' }}
+
       - name: Run tests
         run: |
           # Your tools installed by aqua are now available
@@ -57,6 +63,7 @@ jobs:
 
 | Name | Description | Required | Default |
 | ------ | ------------- | ---------- | --------- |
+| `aqua_version` | The aqua executable version to cache. Use the same version as `aquaproj/aqua-installer`. | No | Unset (cache tools only) |
 | `working-directory` | The working directory where aqua config file is located | No | `${{ github.workspace }}` |
 | `config-file` | Custom path to the aqua config file | No | Auto-detected |
 
@@ -68,27 +75,22 @@ When `config-file` is not specified, the action automatically searches for aqua 
 | ------ | ------------- |
 | `aqua-root-dir` | The aqua root directory path that was cached |
 | `config-file-hash` | The SHA256 hash of the aqua config file(s) |
-| `cache-hit` | Whether the cache was restored (`true` or `false`) |
+| `cache-hit` | Tools cache: `true` for an exact match, `false` for a partial match, or empty on a miss |
+| `aqua-cache-hit` | `true` when the requested aqua executable was restored, otherwise empty |
 
 ## Cache Key Strategy
 
-The action creates cache keys with the following format:
+The action uses two independent caches:
 
 ```text
-aqua-installer-cache-{OS}-{ARCH}-{ROOT_PATH_HASH}-{CONFIG_HASH}
+aqua-installer-cache-tools-{OS}-{ARCH}-{ROOT_PATH_HASH}-{CONFIG_HASH}
+aqua-installer-cache-binary-{OS}-{ARCH}-{ROOT_PATH_HASH}-{AQUA_VERSION}
 ```
 
-- **OS**: Runner OS (Linux, macOS, Windows)
-- **ARCH**: Runner architecture (X64, ARM64, etc.)
-- **ROOT_PATH_HASH**: SHA256 hash of the aqua root directory path
-- **CONFIG_HASH**: SHA256 hash of all aqua config files
+- **Installed tools and registries**: Always cached, excluding the aqua executable. Changing `aqua_version` does not affect this cache. If the config changes, a partial restore can reuse the cache for the same OS, architecture, and aqua root directory.
+- **aqua executable**: Cached only when `aqua_version` is set, with no fallback to another version. Config changes do not affect this cache.
 
-This ensures that:
-
-- Different OS/architecture combinations have separate caches
-- Different aqua root directories have separate caches
-- Cache is invalidated when config files change
-- Fallback to restore partial matches if exact hash doesn't match
+Run this action before `aqua-installer` and pass `aqua-cache-hit` to `skip_install_aqua` as shown above. The installer still configures `PATH` and runs its usual tool setup.
 
 ## How It Works
 
@@ -108,8 +110,8 @@ This ensures that:
    - Used as part of the cache key
 
 4. **Cache/Restore**:
-   - Attempts to restore cache using the generated key
-   - Falls back to restore from partial key match if exact match not found
+   - Restores installed tools and, if requested, the aqua executable independently
+   - Falls back to a partial key match only for installed tools
    - Saves cache for future runs
 
 ## License

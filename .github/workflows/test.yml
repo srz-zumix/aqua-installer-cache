@@ -6,8 +6,11 @@ on:
 permissions:
   contents: read
 
+env:
+  AQUA_VERSION: v2.56.0
+
 jobs:
-  test:
+  seed-cache:
     strategy:
       fail-fast: false
       matrix:
@@ -19,14 +22,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install aqua
-        uses: aquaproj/aqua-installer@611554c6f0137ba41c8dd15aca8bee82504ea461 # v4.1.1
-        with:
-          aqua_version: v2.56.0
+      - name: Use a unique cache key for this run
+        shell: bash
+        run: printf '\n# Cache test %s\n' "$GITHUB_RUN_ID" >> aqua.yaml
 
-      - name: Test aqua-installer-cache action (first run)
+      - name: Cache aqua and installed tools
         id: cache-first
         uses: ./
+        with:
+          aqua_version: ${{ env.AQUA_VERSION }}
 
       - name: Verify aqua root dir output
         shell: bash
@@ -39,15 +43,10 @@ jobs:
             exit 1
           fi
 
-      - name: Verify cache-hit output (first run should be false)
-        shell: bash
-        env:
-          CACHE_HIT: ${{ steps.cache-first.outputs.cache-hit }}
-        run: |
-          echo "cache-hit: ${CACHE_HIT}"
-          if [ "${CACHE_HIT}" = "true" ]; then
-            echo "Warning: Expected cache-hit to be false on first run"
-          fi
+      - name: Install aqua
+        uses: aquaproj/aqua-installer@611554c6f0137ba41c8dd15aca8bee82504ea461 # v4.1.1
+        with:
+          aqua_version: ${{ env.AQUA_VERSION }}
 
       - name: Install tools with aqua
         shell: bash
@@ -60,19 +59,98 @@ jobs:
           which pinact
           pinact --version
 
-      - name: Test aqua-installer-cache action (second run)
-        id: cache-second
-        uses: ./
+  restore-cache:
+    needs: seed-cache
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+          - os: macos-latest
+          - os: windows-latest
+          - os: ubuntu-latest
+            new-aqua-version: v2.57.0
+    name: restore-cache (${{ matrix.os }}${{ matrix.new-aqua-version != '' && ', new aqua version' || '' }})
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      - name: Verify cache-hit output (second run should be true)
+      - name: Use the same cache key as the seed job
+        shell: bash
+        run: printf '\n# Cache test %s\n' "$GITHUB_RUN_ID" >> aqua.yaml
+
+      - name: Restore aqua and installed tools
+        id: cache-restore
+        uses: ./
+        with:
+          aqua_version: ${{ matrix.new-aqua-version || env.AQUA_VERSION }}
+
+      - name: Verify the tools cache hit
         shell: bash
         env:
-          CACHE_HIT: ${{ steps.cache-second.outputs.cache-hit }}
+          CACHE_HIT: ${{ steps.cache-restore.outputs.cache-hit }}
         run: |
-          echo "cache-hit: ${CACHE_HIT}"
           if [ "${CACHE_HIT}" != "true" ]; then
-            echo "Warning: Expected cache-hit to be true on second run"
+            echo "::error::Expected an exact tools cache hit, got '${CACHE_HIT}'"
+            exit 1
           fi
+
+      - name: Verify tools restore without the previous aqua binary
+        if: matrix.new-aqua-version != ''
+        shell: bash
+        env:
+          AQUA_CACHE_HIT: ${{ steps.cache-restore.outputs.aqua-cache-hit }}
+          AQUA_ROOT_DIR_OUTPUT: ${{ steps.cache-restore.outputs.aqua-root-dir }}
+        run: |
+          if [ -n "${AQUA_CACHE_HIT}" ] || [ -e "${AQUA_ROOT_DIR_OUTPUT}/bin/aqua" ]; then
+            echo "::error::The previous aqua binary must not be restored after a version change"
+            exit 1
+          fi
+          pinact=$(find "${AQUA_ROOT_DIR_OUTPUT}/pkgs" -type f -name pinact -print -quit)
+          if [ -z "${pinact}" ]; then
+            echo "::error::The tools cache did not restore pinact"
+            exit 1
+          fi
+          "${pinact}" --version
+
+      - name: Verify the cached aqua binary before installation
+        if: matrix.new-aqua-version == ''
+        shell: bash
+        env:
+          AQUA_CACHE_HIT: ${{ steps.cache-restore.outputs.aqua-cache-hit }}
+          AQUA_ROOT_DIR_OUTPUT: ${{ steps.cache-restore.outputs.aqua-root-dir }}
+        run: |
+          if [ "${AQUA_CACHE_HIT}" != "true" ]; then
+            echo "::error::Expected an exact aqua cache hit, got '${AQUA_CACHE_HIT}'"
+            exit 1
+          fi
+          binary="${AQUA_ROOT_DIR_OUTPUT}/bin/aqua"
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            binary="${binary}.exe"
+          fi
+          version=$("$binary" --version)
+          version=${version#aqua version }
+          version=${version%%[[:space:]]*}
+          if [ "${version#v}" != "${AQUA_VERSION#v}" ]; then
+            echo "::error::Expected aqua ${AQUA_VERSION}, got '${version}'"
+            exit 1
+          fi
+
+      - name: Set up aqua without reinstalling the binary
+        if: matrix.new-aqua-version == ''
+        uses: aquaproj/aqua-installer@611554c6f0137ba41c8dd15aca8bee82504ea461 # v4.1.1
+        with:
+          aqua_version: ${{ env.AQUA_VERSION }}
+          skip_install_aqua: ${{ steps.cache-restore.outputs.aqua-cache-hit == 'true' }}
+          enable_aqua_install: 'false'
+
+      - name: Verify tools are available
+        if: matrix.new-aqua-version == ''
+        shell: bash
+        run: pinact --version
 
   test-custom-config:
     runs-on: ubuntu-latest
@@ -102,28 +180,21 @@ jobs:
         id: cache-custom
         uses: ./
         with:
-          working_directory: custom-dir
-          config_file: custom-dir/custom-aqua.yaml
-
-      - name: Test with custom config file
-        id: cache-default
-        uses: ./
-        with:
-          working_directory: custom-dir
-          config_file: custom-dir/custom-aqua.yaml
+          working-directory: custom-dir
+          config-file: custom-aqua.yaml
 
       - name: Verify outputs
         shell: bash
         env:
-          AQUA_ROOT_DIR_OUTPUT: ${{ steps.cache-default.outputs.aqua-root-dir }}
+          AQUA_ROOT_DIR_OUTPUT: ${{ steps.cache-custom.outputs.aqua-root-dir }}
           CUSTOM_HASH: ${{ steps.cache-custom.outputs.config-file-hash }}
-          DEFAULT_HASH: ${{ steps.cache-default.outputs.config-file-hash }}
         run: |
           if [ -z "${AQUA_ROOT_DIR_OUTPUT}" ]; then
-              echo "Error: aqua-root-dir output is empty"
-              exit 1
+            echo "::error::aqua-root-dir output is empty"
+            exit 1
           fi
-          if [ "${CUSTOM_HASH}" != "${DEFAULT_HASH}" ]; then
-              echo "Error: config-file-hash outputs do not match"
-              exit 1
+          expected_hash=$(sha256sum custom-dir/custom-aqua.yaml | cut -d ' ' -f 1)
+          if [ "${CUSTOM_HASH}" != "${expected_hash}" ]; then
+            echo "::error::Expected custom config hash ${expected_hash}, got '${CUSTOM_HASH}'"
+            exit 1
           fi
